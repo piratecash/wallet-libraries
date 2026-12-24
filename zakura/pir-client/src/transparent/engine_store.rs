@@ -182,24 +182,31 @@ fn io(error: rusqlite::Error) -> StoreError {
 impl SqliteStore {
     /// Opens or creates the store at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        Self::open_with_key(path, "")
-    }
-
-    /// Opens or creates the store at `path`, keyed with `key`.
-    ///
-    /// The key is set before the first read, so a SQLCipher build encrypts
-    /// a new store and refuses an existing one under another key. An empty
-    /// key opens the store unkeyed, as [`Self::open`] does. A plain SQLite
-    /// build ignores the key.
-    pub fn open_with_key(path: impl AsRef<Path>, key: &str) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         let conn = Connection::open(&path).map_err(io)?;
-        if !key.is_empty() {
-            conn.pragma_update(None, "key", key).map_err(io)?;
-        }
         let mut store = Self {
             conn,
             path: Some(path),
+            pending_limit: DEFAULT_PENDING_LIMIT,
+        };
+        store.prepare()?;
+        Ok(store)
+    }
+
+    /// Opens or creates the store on a connection the caller opened.
+    ///
+    /// For a connection set up before the store reads it, such as one keyed
+    /// for SQLCipher with `PRAGMA key`. The store then applies its own
+    /// pragmas and schema, as [`Self::open`] does. [`Self::path`] is the
+    /// connection's main database file, or `None` for an in-memory one.
+    pub fn from_connection(conn: Connection) -> Result<Self, StoreError> {
+        let path = conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let mut store = Self {
+            conn,
+            path,
             pending_limit: DEFAULT_PENDING_LIMIT,
         };
         store.prepare()?;
@@ -1518,5 +1525,30 @@ mod coverage_append_tests {
         assert_eq!(ranges.last().unwrap().end_height, 100);
         store.commit_shard(commit(100)).unwrap();
         assert_eq!(store.coverage(&script).unwrap(), ranges);
+    }
+}
+
+#[cfg(test)]
+mod from_connection_tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_opened_by_the_caller_carries_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        let store = SqliteStore::from_connection(conn).unwrap();
+        let reported = store.path().unwrap().canonicalize().unwrap();
+        assert_eq!(reported, path.canonicalize().unwrap());
+        drop(store);
+        // The store prepared the file as `open` does, so `open` admits it.
+        SqliteStore::open(&path).unwrap();
+    }
+
+    #[test]
+    fn an_in_memory_connection_has_no_file() {
+        let conn = Connection::open_in_memory().unwrap();
+        let store = SqliteStore::from_connection(conn).unwrap();
+        assert_eq!(store.path(), None);
     }
 }
