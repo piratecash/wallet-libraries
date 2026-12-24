@@ -182,8 +182,21 @@ fn io(error: rusqlite::Error) -> StoreError {
 impl SqliteStore {
     /// Opens or creates the store at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_key(path, "")
+    }
+
+    /// Opens or creates the store at `path`, keyed with `key`.
+    ///
+    /// The key is set before the first read, so a SQLCipher build encrypts
+    /// a new store and refuses an existing one under another key. An empty
+    /// key opens the store unkeyed, as [`Self::open`] does. A plain SQLite
+    /// build ignores the key.
+    pub fn open_with_key(path: impl AsRef<Path>, key: &str) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         let conn = Connection::open(&path).map_err(io)?;
+        if !key.is_empty() {
+            conn.pragma_update(None, "key", key).map_err(io)?;
+        }
         let mut store = Self {
             conn,
             path: Some(path),
