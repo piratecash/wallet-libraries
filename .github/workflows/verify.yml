@@ -1,295 +1,54 @@
 name: Verify wallet libraries
 
+# Trimmed for this fork: zcash-sdk-kmp uses only the PIR client, so only its tests run here.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Supersede older runs of the same PR or branch, including main. Closed PRs
-# retain their numeric group even when their ref changes to the base branch.
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.event.number || github.run_id) || github.ref }}
+  group: verify-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # Ephemeral single-job CI runners use a flat target directory so Swatinem/rust-cache
-  # cleans compiled test binaries and workspace artifacts instead of exceeding the 10 GB cap.
-  WALLET_LIB_TARGET_DIR: ${{ github.workspace }}/target
-  # Line tables preserve file:line backtraces on panic while shrinking binaries/caches ~2-3x.
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PIR_CLIENT: >-
+    --locked -p zakura-pir-client --no-default-features
+    --features enhance,engine-store,recovery,engine-conformance --lib --tests
 
 jobs:
-  prepare:
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      rust: ${{ steps.changes.outputs.rust }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-      - id: changes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || 'all' }}
-        run: python3 scripts/ci.py "$BASE_SHA" >> "$GITHUB_OUTPUT"
-
-  lightweight:
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - name: Run repository preflight
-        run: |
-          python3 - <<'PY'
-          import json
-          import subprocess
-          from pathlib import Path
-          for step in json.loads(Path('.github/preflight.json').read_text())['steps']:
-              print(step['name'], flush=True)
-              subprocess.run(step['argv'], check=True)
-          PY
-      - run: git diff --exit-code
-
-  repository-checks:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: ${{ matrix.check }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  test:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - check: dependency-boundary
-            fetch-depth: 1
-            use_cache: false
-          - check: zakura-graph
-            fetch-depth: 1
-            use_cache: true
-          - check: wallet-lib-modes
-            fetch-depth: 1
-            use_cache: true
-          - check: vendor-ancestry
-            fetch-depth: 0
-            use_cache: false
-          - check: dependency-graph
-            fetch-depth: 1
-            use_cache: true
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: ${{ matrix.fetch-depth }}
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: matrix.use_cache
-        with:
-          key: repository-${{ matrix.check }}
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python3 scripts/dev.py verify --only "${{ matrix.check }}"
-
-  test-configurations:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: test-${{ matrix.config }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        config: [default, tor, pczt]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          key: tests-${{ matrix.config }}
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python3 scripts/dev.py test --config "${{ matrix.config }}"
-      - run: git diff --exit-code
-
-  test-wallet-checks:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: test-wallet-checks
-    runs-on: ubuntu-latest
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          key: tests-wallet-checks
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check subset wallet feature combinations
-        run: |
-          # Every test in transparent, transparent-import, and pczt-wallet runs in proving;
-          # sqlite's tests run in default; orchard's full Orchard-on/transparent-inputs-off
-          # suite runs in pq-transparent-regtest.
-          for cfg in transparent transparent-import pczt-wallet sqlite orchard; do
-            python3 scripts/dev.py check --profile test --config "$cfg"
-          done
-          python3 scripts/dev.py test --config orchard --doc
-      - name: Check and test sync feature
-        run: |
-          python3 scripts/dev.py check --profile test --config sync
-          python3 scripts/dev.py test --config sync -p zakura-client-backend
-          python3 scripts/dev.py test --config sync --doc
-      - run: git diff --exit-code
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Test the PIR client
+        shell: bash
+        run: cargo test $PIR_CLIENT
 
-  test-pir-client-features:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: test-pir-client-features
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  # 32-bit phones cannot run on CI: the same word size under QEMU stands in for them.
+  test-32-bit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_TARGET: armv7-unknown-linux-gnueabihf
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER: qemu-arm -L /usr/arm-linux-gnueabihf
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          key: tests-pir-client-features
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check strict-subset PIR client feature slices
-        run: |
-          # Every test in these slices runs in pir-client, transparent-pir-testing, or
-          # transaction-status-lightwalletd; check --all-targets preserves feature compilation.
-          for cfg in enhance transparent-engine transparent-engine-store transparent-filter-client transparent-pir transparent-pir-sqlite transaction-status-core; do
-            python3 scripts/dev.py check --profile test --config "$cfg"
-          done
-      - name: Test non-subset PIR client configurations
-        run: |
-          for cfg in pir-client enhance-wallet enhance-testing transaction-status-lightwalletd; do
-            python3 scripts/dev.py test --config "$cfg"
-          done
-      - run: git diff --exit-code
-
-  test-standalone-crates:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: test-standalone-crates
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          key: tests-standalone-crates
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test standalone workspace crates
-        run: |
-          for cfg in pir-protocol pir-server receiver-protocol transaction-wire service-config pir-config pq-keys; do
-            python3 scripts/dev.py test --config "$cfg"
-          done
-      - run: git diff --exit-code
-
-  sharded-tests:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    name: ${{ matrix.config }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - config: proving
-            shards: '["1/4","2/4","3/4","4/4"]'
-          - config: pq-transparent-regtest
-            shards: '["1/2","2/2"]'
-          - config: zewif
-            shards: '["1/2","2/2"]'
-          - config: receiver-wallet
-            shards: '["1/2","2/2"]'
-          - config: transparent-pir-testing
-            shards: '["1/2","2/2"]'
-    uses: ./.github/workflows/sharded-tests.yml
-    with:
-      config: ${{ matrix.config }}
-      shards: ${{ matrix.shards }}
-
-  protobuf:
-    needs: prepare
-    if: needs.prepare.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup show
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          key: protobuf
-          cache-workspace-crates: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: tools/proto -> ../../target
-      - name: Install pinned protoc
-        env:
-          # sha256 of the release asset for the version in scripts/protoc-version.txt.
-          # GitHub release assets can be replaced under the same URL, so the version
-          # string pins the recipe but not the bytes we then execute. Bump this with
-          # the version: shasum -a 256 protoc-<version>-linux-x86_64.zip
-          PROTOC_SHA256: af27ea66cd26938fe48587804ca7d4817457a08350021a1c6e23a27ccc8c6904
-        run: |
-          version=$(cat scripts/protoc-version.txt)
-          url="https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-linux-x86_64.zip"
-          curl --fail --location --retry 3 -o "$RUNNER_TEMP/protoc.zip" "$url"
-          echo "${PROTOC_SHA256}  $RUNNER_TEMP/protoc.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
-          echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc" >> "$GITHUB_ENV"
-      - run: python3 scripts/proto.py check
-      - run: git diff --exit-code
-
-  tests:
-    if: ${{ always() && !cancelled() && github.event.action != 'closed' }}
-    needs:
-      - prepare
-      - lightweight
-      - repository-checks
-      - test-configurations
-      - test-wallet-checks
-      - test-pir-client-features
-      - test-standalone-crates
-      - sharded-tests
-      - protobuf
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require every applicable check
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          jobs = json.loads(os.environ['RESULTS'])
-          assert jobs['prepare']['result'] == 'success', jobs
-          assert jobs['lightweight']['result'] == 'success', jobs
-          expected = 'success' if jobs['prepare']['outputs']['rust'] == 'true' else 'skipped'
-          for name in (
-              'repository-checks',
-              'test-configurations',
-              'test-wallet-checks',
-              'test-pir-client-features',
-              'test-standalone-crates',
-              'sharded-tests',
-              'protobuf',
-          ):
-              assert jobs[name]['result'] == expected, jobs
-          PY
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install QEMU and the cross compiler
+        run: sudo apt-get update && sudo apt-get install -y qemu-user gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
+      - run: rustup target add "$CARGO_BUILD_TARGET"
+      - name: Test the PIR client
+        run: cargo test --release $PIR_CLIENT
