@@ -26,7 +26,7 @@ vendored_directory = "librustzcash"
 vendor_branch = "vendor/librustzcash"
 upstream_manifest = "librustzcash/upstream-workspace.toml"
 # `zakura/` members are added here as they are written.
-extra_members = ["zakura/pir-protocol", "zakura/pir-server-core", "zakura/pir-publisher", "zakura/pir-query-server", "zakura/pir-client", "zakura/filters", "wallet-lib", "zakura/one-time-ivk", "zakura/near-intents", "zakura/one-time-ivk-scenarios", "zakura/transaction-wire", "zakura/service-config", "zakura/pir-config", "zakura/pq-keys"]
+extra_members = ["zakura/pir-protocol", "zakura/pir-server-core", "zakura/pir-publisher", "zakura/pir-query-server", "zakura/pir-client", "zakura/filters", "zakura/one-time-ivk", "zakura/near-intents", "zakura/one-time-ivk-scenarios", "zakura/transaction-wire", "zakura/service-config", "zakura/pir-config", "zakura/pq-keys"]
 # The backend selector. Named separately because the verification scripts have
 # to build it one backend at a time, unlike every other member.
 facade = "wallet-lib"
@@ -104,9 +104,12 @@ flume = { version = "0.11", default-features = false, features = ["async"] }
 
 # Keep the embedded Tor client, filesystem policy and runtime on one fork release.
 # Disabling the optional directory codecs retains deflate and identity support.
-arti-client = { package = "zakura-arti-client", version = "=0.47.0-zakura.1", remove_features = ["compression"] }
-fs-mistrust = { package = "zakura-fs-mistrust", version = "=0.16.0-zakura.1" }
-tor-rtcompat = { package = "zakura-tor-rtcompat", version = "=0.47.0-zakura.1" }
+arti-client = { version = "0.49", remove_features = ["compression"] }
+fs-mistrust = { version = "0.16" }
+tor-rtcompat = { version = "0.49" }
+
+# zcash-sdk-kmp links SQLite through libsqlite3-sys 0.40, and a build can hold only one.
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
 
 # Non-renamed ecosystem crates selected independently of upstream. The generated
 # workspace keeps upstream's other dependency metadata while replacing these
@@ -124,7 +127,7 @@ secp256k1 = "0.33"
 zcash_encoding = "0.5"
 # Share the released migration graph family already required by the LRZ facade.
 schemerz = "0.3"
-schemerz-rusqlite = "0.371"
+schemerz-rusqlite = "0.420"
 
 # Wallet-owned packages must never import the Zakura node or wallet-pir,
 # including optional, development, build and target-specific dependencies.
